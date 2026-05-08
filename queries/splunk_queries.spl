@@ -1,0 +1,23 @@
+// 1. Detect Multiple Failed Logins Followed by Success
+index=windows sourcetype=WinEventLog:Security (EventCode=4625 OR EventCode=4624) user="svc_dbadmin"
+| transaction user maxspan=10m
+| search EventCode=4625 EventCode=4624
+| stats count(eval(EventCode=4625)) as FailedLogins, count(eval(EventCode=4624)) as SuccessLogins by user, src_ip
+| where FailedLogins >= 5 AND SuccessLogins >= 1
+| table user, src_ip, FailedLogins, SuccessLogins
+
+// 2. Investigate Process Creation Post-Login (Sysmon EID 1)
+index=windows sourcetype="XmlWinEventLog:Microsoft-Windows-Sysmon/Operational" EventCode=1 host="DB-PROD-01" user="*svc_dbadmin*"
+| table _time, host, user, Image, CommandLine, ParentImage
+| sort + _time
+
+// 3. Hunt for Suspicious PowerShell Execution
+index=windows sourcetype="XmlWinEventLog:Microsoft-Windows-Sysmon/Operational" EventCode=1 host="DB-PROD-01" Image="*powershell.exe"
+| regex CommandLine="(?i)(-\w*enc|bypass|hidden|invoke-webrequest|iwr|downloadstring)"
+| table _time, user, CommandLine, ParentImage
+
+// 4. Correlate PowerShell Execution with Outbound Network Connections (Sysmon EID 3)
+index=windows sourcetype="XmlWinEventLog:Microsoft-Windows-Sysmon/Operational" EventCode=3 host="DB-PROD-01" Image="*powershell.exe"
+| lookup threat_intel_ips.csv ip as DestinationIp OUTPUT is_malicious, threat_actor
+| table _time, user, Image, SourceIp, DestinationIp, DestinationPort, is_malicious
+| where NOT cidrmatch("10.0.0.0/8", DestinationIp)
